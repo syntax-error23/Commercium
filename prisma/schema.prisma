@@ -367,6 +367,7 @@ model SubmissionVersion {
   submittedAtUtc    DateTime                @db.Timestamptz
   activeSubmission  TeamSubmission?         @relation("CurrentVersion")
   evaluations       Evaluation[]
+  integrityCheck    SubmissionIntegrityCheck?
 
   @@unique([id, submissionId])
   @@unique([uploadAttemptId, submissionId])
@@ -706,4 +707,29 @@ model ScoreDiscrepancyReview {
   @@index([roundId, teamId])
   @@index([reviewedByUserId])
   @@index([roundId, status])
+}
+
+enum IntegrityCheckStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model SubmissionIntegrityCheck {
+  id                  String               @id @default(uuid())
+  submissionVersionId String               @unique
+  submissionVersion   SubmissionVersion    @relation(fields: [submissionVersionId], references: [id], onDelete: Cascade)
+  status              IntegrityCheckStatus @default(PENDING)
+  provider            String
+  aiProbability       Decimal?             @db.Decimal(5, 2)
+  flagged             Boolean              @default(false)
+  segmentsJson        Json?
+  extractedCharCount  Int?
+  errorMessage        String?
+  checkedAtUtc        DateTime?            @db.Timestamptz
+  createdAtUtc        DateTime             @default(now()) @db.Timestamptz
+  updatedAtUtc        DateTime             @updatedAt @db.Timestamptz
+
+  @@index([status, createdAtUtc])
 }

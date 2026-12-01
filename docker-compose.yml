@@ -93,6 +93,7 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET must be provided}
       MFA_ENCRYPTION_KEY: ${MFA_ENCRYPTION_KEY:?MFA_ENCRYPTION_KEY must be provided}
       BACKUP_MANIFEST_SIGNING_KEY: ${BACKUP_MANIFEST_SIGNING_KEY:-}
+      INTEGRITY_SERVICE_URL: ${INTEGRITY_SERVICE_URL:-http://ai-detector:8000}
       ENABLE_IN_PROCESS_SCHEDULER: "false"
       ALLOW_TEST_MOCK_SESSIONS: "false"
     depends_on:
@@ -108,6 +109,26 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+  ai-detector:
+    build:
+      context: ./services/ai-detector
+      dockerfile: Dockerfile
+    container_name: commercium-ai-detector
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      MODEL_NAME: ${AI_DETECTOR_MODEL:-desklib/ai-text-detector-v1.01}
+      AI_FLAG_THRESHOLD: ${AI_FLAG_THRESHOLD:-50.0}
+    volumes:
+      - hf_cache:/app/.cache/huggingface
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
 
   case-worker:
     build:
@@ -132,3 +153,4 @@ volumes:
   postgres_data:
   redis_data:
   minio_data:
+  hf_cache:

@@ -4,6 +4,7 @@ import { StorageDriver, FinalizeUploadInput, FinalizeUploadResult, StorageObject
 import { PrismaClient, SubmissionVersionStatus, UploadAttemptStatus } from '@prisma/client';
 import { SnapshotCoordinator } from '../backup/snapshot-coordinator';
 import { validateOoxmlPackage } from './ooxml-validator';
+import { IntegrityWorker } from '../queue/integrity-worker';
 
 export class UploadStateMachine {
   private db: PrismaClient;
@@ -469,6 +470,19 @@ export class UploadStateMachine {
         console.warn(
           `[UploadStateMachine] Non-fatal: failed to delete quarantine object ${claimedAttempt.quarantineKey}:`,
           cleanupErr?.message || cleanupErr
+        );
+      });
+
+      // Non-blocking fire-and-forget AI integrity scan enqueue
+      const integrityWorker = new IntegrityWorker({
+        db: this.db,
+        storageDriver: this.storageDriver,
+        acceptedBucket,
+      });
+      integrityWorker.enqueueSubmissionCheck(newVersionId).catch((integrityErr) => {
+        console.warn(
+          `[UploadStateMachine] Non-fatal: failed to enqueue integrity check for ${newVersionId}:`,
+          integrityErr?.message || integrityErr
         );
       });
 

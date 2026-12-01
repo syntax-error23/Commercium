@@ -4,6 +4,8 @@ import React, { useState, useEffect, useCallback } from 'react';
 import {
   getJudgeOverviewAction,
   getJudgeSubmissionDownloadUrlAction,
+  getJudgeIntegrityReportAction,
+  triggerJudgeIntegrityScanAction,
 } from '@/app/actions/judge';
 import {
   getEvaluationSheetAction,
@@ -16,6 +18,7 @@ import {
   JudgeDeskOverview,
   JudgeRoundAssignment,
   AssignedTeamItem,
+  IntegrityReport,
 } from '@/server/dal/judge';
 
 interface CriterionScoreState {
@@ -53,6 +56,10 @@ export default function JudgeDeskClient({ user }: { user?: any }) {
   const [recusalReason, setRecusalReason] = useState<string>('');
   const [isRecusing, setIsRecusing] = useState<boolean>(false);
   const [showFinalizeModal, setShowFinalizeModal] = useState<boolean>(false);
+  const [showIntegrityModal, setShowIntegrityModal] = useState<boolean>(false);
+  const [integrityReport, setIntegrityReport] = useState<IntegrityReport | null>(null);
+  const [loadingIntegrity, setLoadingIntegrity] = useState<boolean>(false);
+  const [scanningIntegrity, setScanningIntegrity] = useState<boolean>(false);
 
   // Load Judge Overview
   const loadOverview = useCallback(
@@ -488,6 +495,57 @@ export default function JudgeDeskClient({ user }: { user?: any }) {
     }
   };
 
+  // Action: Open AI Integrity Breakdown Modal
+  const handleOpenIntegrityModal = async (submissionVersionId: string) => {
+    if (!submissionVersionId) return;
+    setShowIntegrityModal(true);
+    setLoadingIntegrity(true);
+    setIntegrityReport(null);
+    try {
+      const res = await getJudgeIntegrityReportAction(submissionVersionId);
+      if (res.success && res.data) {
+        setIntegrityReport(res.data);
+      } else {
+        setNotification({
+          type: 'error',
+          message: res.error || 'Failed to load AI integrity report',
+        });
+      }
+    } catch (err: any) {
+      setNotification({
+        type: 'error',
+        message: err.message || 'Error loading AI integrity report',
+      });
+    } finally {
+      setLoadingIntegrity(false);
+    }
+  };
+
+  // Action: Trigger / Retry AI Integrity Scan
+  const handleTriggerIntegrityScan = async (submissionVersionId: string) => {
+    if (!submissionVersionId) return;
+    setScanningIntegrity(true);
+    try {
+      const res = await triggerJudgeIntegrityScanAction(submissionVersionId);
+      if (res.success && res.data) {
+        setIntegrityReport(res.data);
+        await loadOverview(selectedTeamId, selectedRoundId);
+      } else {
+        setNotification({
+          type: 'error',
+          message: res.error || 'Failed to run AI integrity scan',
+        });
+      }
+    } catch (err: any) {
+      setNotification({
+        type: 'error',
+        message: err.message || 'Error running AI integrity scan',
+      });
+    } finally {
+      setScanningIntegrity(false);
+    }
+  };
+
   // Action: Recusal
   const handleRecuse = async () => {
     if (!recusalReason.trim()) {
@@ -778,33 +836,97 @@ export default function JudgeDeskClient({ user }: { user?: any }) {
       ) : (
         <div style={{ background: '#1e293b', padding: '24px', borderRadius: '12px', border: '1px solid #334155', display: 'flex', flexDirection: 'column', gap: '20px' }}>
           {/* Deliverable Inspection Card */}
-          <div style={{ background: '#0f172a', padding: '16px 20px', borderRadius: '8px', border: '1px solid #334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ background: '#0f172a', padding: '16px 20px', borderRadius: '8px', border: '1px solid #334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '16px', flexWrap: 'wrap' }}>
             <div>
               <div style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 'bold' }}>OFFICIAL TEAM DELIVERABLE:</div>
-              <div style={{ fontSize: '15px', fontWeight: 'bold', color: '#f8fafc', marginTop: '2px' }}>
-                📄 {currentTeamItem.submissionFileName || 'Accepted Submission Payload'}
+              <div style={{ fontSize: '15px', fontWeight: 'bold', color: '#f8fafc', marginTop: '2px', display: 'flex', alignItems: 'center', gap: '10px', flexWrap: 'wrap' }}>
+                <span>📄 {currentTeamItem.submissionFileName || 'Accepted Submission Payload'}</span>
+                {currentTeamItem.integrityCheck && currentTeamItem.integrityCheck.status === 'COMPLETED' && currentTeamItem.integrityCheck.aiProbability !== null && (
+                  <span
+                    style={{
+                      fontSize: '12px',
+                      padding: '3px 10px',
+                      borderRadius: '999px',
+                      fontWeight: 'bold',
+                      background:
+                        currentTeamItem.integrityCheck.aiProbability >= 75
+                          ? '#7f1d1d'
+                          : currentTeamItem.integrityCheck.aiProbability >= 50
+                          ? '#78350f'
+                          : '#064e3b',
+                      color:
+                        currentTeamItem.integrityCheck.aiProbability >= 75
+                          ? '#fecaca'
+                          : currentTeamItem.integrityCheck.aiProbability >= 50
+                          ? '#fde68a'
+                          : '#a7f3d0',
+                      border: `1px solid ${
+                        currentTeamItem.integrityCheck.aiProbability >= 75
+                          ? '#ef4444'
+                          : currentTeamItem.integrityCheck.aiProbability >= 50
+                          ? '#f59e0b'
+                          : '#10b981'
+                      }`,
+                    }}
+                  >
+                    AI Likely: {currentTeamItem.integrityCheck.aiProbability.toFixed(0)}%
+                    {currentTeamItem.integrityCheck.flagged ? ' (Flagged)' : ''}
+                  </span>
+                )}
+                {(!currentTeamItem.integrityCheck ||
+                  currentTeamItem.integrityCheck.status === 'PENDING' ||
+                  currentTeamItem.integrityCheck.status === 'PROCESSING') && (
+                  <span style={{ fontSize: '12px', padding: '3px 10px', borderRadius: '999px', background: '#1e293b', color: '#94a3b8', border: '1px solid #475569' }}>
+                    AI Scan: {currentTeamItem.integrityCheck?.status === 'PROCESSING' ? 'Analyzing...' : 'Pending'}
+                  </span>
+                )}
+                {currentTeamItem.integrityCheck?.status === 'FAILED' && (
+                  <span style={{ fontSize: '12px', padding: '3px 10px', borderRadius: '999px', background: '#450a0a', color: '#fca5a5', border: '1px solid #991b1b' }}>
+                    AI Scan: Failed
+                  </span>
+                )}
               </div>
             </div>
             {currentTeamItem.submissionVersionId && (
-              <button
-                onClick={() => handleDownloadDeliverable(currentTeamItem.submissionVersionId!)}
-                disabled={isDownloading}
-                style={{
-                  background: '#2563eb',
-                  color: '#fff',
-                  border: 'none',
-                  padding: '8px 18px',
-                  borderRadius: '6px',
-                  fontSize: '13px',
-                  fontWeight: 'bold',
-                  cursor: isDownloading ? 'not-allowed' : 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                }}
-              >
-                {isDownloading ? 'Opening...' : '📥 Open Deliverable'}
-              </button>
+              <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                <button
+                  onClick={() => handleOpenIntegrityModal(currentTeamItem.submissionVersionId!)}
+                  style={{
+                    background: '#334155',
+                    color: '#f8fafc',
+                    border: '1px solid #475569',
+                    padding: '8px 14px',
+                    borderRadius: '6px',
+                    fontSize: '13px',
+                    fontWeight: 'bold',
+                    cursor: 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  🔍 View AI Breakdown
+                </button>
+                <button
+                  onClick={() => handleDownloadDeliverable(currentTeamItem.submissionVersionId!)}
+                  disabled={isDownloading}
+                  style={{
+                    background: '#2563eb',
+                    color: '#fff',
+                    border: 'none',
+                    padding: '8px 18px',
+                    borderRadius: '6px',
+                    fontSize: '13px',
+                    fontWeight: 'bold',
+                    cursor: isDownloading ? 'not-allowed' : 'pointer',
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: '6px',
+                  }}
+                >
+                  {isDownloading ? 'Opening...' : '📥 Open Deliverable'}
+                </button>
+              </div>
             )}
           </div>
 
@@ -1157,6 +1279,163 @@ export default function JudgeDeskClient({ user }: { user?: any }) {
                 {isFinalizing ? 'Finalizing...' : 'Confirm & Lock Evaluation'}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* AI Integrity Breakdown Modal */}
+      {showIntegrityModal && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(0,0,0,0.75)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+          }}
+        >
+          <div
+            style={{
+              background: '#1e293b',
+              padding: '28px',
+              borderRadius: '12px',
+              border: '1px solid #475569',
+              maxWidth: '780px',
+              width: '92%',
+              maxHeight: '85vh',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '16px',
+            }}
+          >
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '12px' }}>
+              <div>
+                <h3 style={{ margin: 0, color: '#f8fafc' }}>🔍 AI Content Detection Breakdown</h3>
+                <div style={{ fontSize: '12px', color: '#94a3b8', marginTop: '4px' }}>
+                  {integrityReport?.fileName || currentTeamItem?.submissionFileName || 'Submission'}
+                  {integrityReport?.provider ? ` • Engine: ${integrityReport.provider}` : ''}
+                </div>
+              </div>
+              <button
+                onClick={() => setShowIntegrityModal(false)}
+                style={{ padding: '6px 12px', borderRadius: '6px', border: '1px solid #475569', background: '#334155', color: '#cbd5e1', cursor: 'pointer' }}
+              >
+                Close
+              </button>
+            </div>
+
+            {loadingIntegrity ? (
+              <div style={{ padding: '32px', textAlign: 'center', color: '#94a3b8' }}>
+                Loading AI integrity analysis...
+              </div>
+            ) : !integrityReport ? (
+              <div style={{ padding: '24px', textAlign: 'center', color: '#fca5a5' }}>
+                Unable to load AI integrity report.
+              </div>
+            ) : (
+              <>
+                {/* Summary Score Bar */}
+                <div style={{ background: '#0f172a', padding: '16px', borderRadius: '8px', border: '1px solid #334155', display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '12px' }}>
+                  <div>
+                    <div style={{ fontSize: '12px', color: '#94a3b8', fontWeight: 'bold' }}>OVERALL AI LIKELIHOOD</div>
+                    <div style={{ fontSize: '26px', fontWeight: 'bold', color: integrityReport.aiProbability !== null && integrityReport.aiProbability >= 50 ? '#fca5a5' : '#6ee7b7', marginTop: '2px' }}>
+                      {integrityReport.status === 'COMPLETED' && integrityReport.aiProbability !== null
+                        ? `${integrityReport.aiProbability.toFixed(1)}%`
+                        : integrityReport.status}
+                    </div>
+                  </div>
+                  <div style={{ display: 'flex', gap: '10px', alignItems: 'center' }}>
+                    {currentTeamItem?.submissionVersionId && (
+                      <button
+                        onClick={() => handleTriggerIntegrityScan(currentTeamItem.submissionVersionId!)}
+                        disabled={scanningIntegrity}
+                        style={{
+                          padding: '8px 14px',
+                          borderRadius: '6px',
+                          border: '1px solid #3b82f6',
+                          background: '#1d4ed8',
+                          color: '#fff',
+                          fontSize: '13px',
+                          fontWeight: 'bold',
+                          cursor: scanningIntegrity ? 'not-allowed' : 'pointer',
+                        }}
+                      >
+                        {scanningIntegrity
+                          ? 'Scanning...'
+                          : integrityReport.status === 'COMPLETED'
+                          ? '↻ Re-run Scan'
+                          : '▶ Run Scan Now'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {integrityReport.status === 'FAILED' && integrityReport.errorMessage && (
+                  <div style={{ background: '#450a0a', border: '1px solid #991b1b', color: '#fecaca', padding: '12px', borderRadius: '8px', fontSize: '13px' }}>
+                    <strong>Scan Error:</strong> {integrityReport.errorMessage}
+                  </div>
+                )}
+
+                {integrityReport.status === 'PENDING' && (
+                  <div style={{ background: '#0f172a', border: '1px solid #334155', color: '#cbd5e1', padding: '14px', borderRadius: '8px', fontSize: '13px' }}>
+                    This submission is queued for background AI scanning. You can click <strong>Run Scan Now</strong> to analyze it immediately.
+                  </div>
+                )}
+
+                {/* Highlighted Segments Viewer */}
+                {integrityReport.segments && integrityReport.segments.length > 0 && (
+                  <div style={{ overflowY: 'auto', flex: 1, background: '#0f172a', padding: '16px', borderRadius: '8px', border: '1px solid #334155', display: 'flex', flexDirection: 'column', gap: '10px' }}>
+                    <div style={{ fontSize: '12px', color: '#94a3b8', display: 'flex', gap: '14px', flexWrap: 'wrap', marginBottom: '4px' }}>
+                      <span>Legend:</span>
+                      <span style={{ color: '#fecaca' }}>■ High AI (&ge; 75%)</span>
+                      <span style={{ color: '#fde68a' }}>■ Moderate AI (50–74%)</span>
+                      <span style={{ color: '#cbd5e1' }}>■ Likely Human (&lt; 50%)</span>
+                    </div>
+                    {integrityReport.segments.map((seg, idx) => {
+                      const isHigh = seg.aiProbability >= 75;
+                      const isMed = seg.aiProbability >= 50 && seg.aiProbability < 75;
+                      return (
+                        <div
+                          key={idx}
+                          style={{
+                            padding: '10px 12px',
+                            borderRadius: '6px',
+                            background: isHigh ? 'rgba(153, 27, 27, 0.35)' : isMed ? 'rgba(146, 64, 14, 0.3)' : 'transparent',
+                            borderLeft: `3px solid ${isHigh ? '#ef4444' : isMed ? '#f59e0b' : '#334155'}`,
+                            color: '#e2e8f0',
+                            fontSize: '13px',
+                            lineHeight: '1.55',
+                          }}
+                        >
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '4px' }}>
+                            <span style={{ fontSize: '11px', color: '#94a3b8' }}>Section {idx + 1}</span>
+                            <span
+                              style={{
+                                fontSize: '11px',
+                                fontWeight: 'bold',
+                                padding: '2px 8px',
+                                borderRadius: '999px',
+                                background: isHigh ? '#7f1d1d' : isMed ? '#78350f' : '#1e293b',
+                                color: isHigh ? '#fecaca' : isMed ? '#fde68a' : '#94a3b8',
+                              }}
+                            >
+                              {seg.aiProbability.toFixed(0)}% AI
+                            </span>
+                          </div>
+                          <div>{seg.text}</div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div style={{ fontSize: '11px', color: '#94a3b8', fontStyle: 'italic' }}>
+                  Automated AI indicator for judge reference only. Always review the full deliverable before penalizing a team.
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}

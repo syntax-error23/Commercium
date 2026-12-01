@@ -9,8 +9,25 @@ import {
 import { AuthDAL } from './auth';
 import { SubmissionDAL } from './submission';
 import { CaseDAL } from './case';
-import { Role, JudgeAssignmentStatus, PrismaClient } from '@prisma/client';
+import { Role, JudgeAssignmentStatus, IntegrityCheckStatus, PrismaClient } from '@prisma/client';
 import { S3StorageDriver } from '../storage/s3-driver';
+import { IntegritySegment } from '../integrity/types';
+import { IntegrityWorker } from '../queue/integrity-worker';
+
+export interface IntegritySummary {
+  status: IntegrityCheckStatus;
+  aiProbability: number | null;
+  flagged: boolean;
+  provider: string;
+  checkedAtUtc: Date | null;
+  errorMessage: string | null;
+}
+
+export interface IntegrityReport extends IntegritySummary {
+  submissionVersionId: string;
+  fileName: string;
+  segments: IntegritySegment[];
+}
 
 export interface AssignedTeamItem {
   teamId: string;
@@ -24,6 +41,7 @@ export interface AssignedTeamItem {
   evaluationStatus: 'NOT_STARTED' | 'DRAFT' | 'SUBMITTED' | 'FINALIZED' | 'REOPENED';
   evaluationId: string | null;
   totalScore: number | null;
+  integrityCheck: IntegritySummary | null;
 }
 
 export interface JudgeRoundAssignment {
@@ -117,7 +135,11 @@ export class JudgeDAL {
             },
           },
           include: {
-            currentVersion: true,
+            currentVersion: {
+              include: {
+                integrityCheck: true,
+              },
+            },
           },
         });
 
@@ -136,6 +158,8 @@ export class JudgeDAL {
           });
         }
 
+        const ic = currentVersion?.integrityCheck;
+
         teamItems.push({
           teamId: ta.team.id,
           teamCode: ta.team.teamCode,
@@ -148,6 +172,16 @@ export class JudgeDAL {
           evaluationStatus: evaluation ? (evaluation.status as any) : 'NOT_STARTED',
           evaluationId: evaluation?.id || null,
           totalScore: evaluation?.totalScore ? Number(evaluation.totalScore) : null,
+          integrityCheck: ic
+            ? {
+                status: ic.status,
+                aiProbability: ic.aiProbability !== null ? Number(ic.aiProbability) : null,
+                flagged: ic.flagged,
+                provider: ic.provider,
+                checkedAtUtc: ic.checkedAtUtc,
+                errorMessage: ic.errorMessage,
+              }
+            : null,
         });
       }
 
@@ -232,7 +266,11 @@ export class JudgeDAL {
           },
         },
         include: {
-          currentVersion: true,
+          currentVersion: {
+            include: {
+              integrityCheck: true,
+            },
+          },
         },
       });
 
@@ -250,6 +288,8 @@ export class JudgeDAL {
         });
       }
 
+      const ic = currentVersion?.integrityCheck;
+
       result.push({
         teamId: ta.team.id,
         teamCode: ta.team.teamCode,
@@ -262,10 +302,136 @@ export class JudgeDAL {
         evaluationStatus: evaluation ? (evaluation.status as any) : 'NOT_STARTED',
         evaluationId: evaluation?.id || null,
         totalScore: evaluation?.totalScore ? Number(evaluation.totalScore) : null,
+        integrityCheck: ic
+          ? {
+              status: ic.status,
+              aiProbability: ic.aiProbability !== null ? Number(ic.aiProbability) : null,
+              flagged: ic.flagged,
+              provider: ic.provider,
+              checkedAtUtc: ic.checkedAtUtc,
+              errorMessage: ic.errorMessage,
+            }
+          : null,
       });
     }
 
     return result;
+  }
+
+  /**
+   * Returns the full AI integrity report (overall percentage + flagged segments)
+   * for an authorized judge or admin. Enforces active judge assignment (anti-IDOR).
+   */
+  static async getSubmissionIntegrityReport(
+    ctx: SessionContext,
+    submissionVersionId: string,
+    dbClient?: PrismaClient
+  ): Promise<IntegrityReport> {
+    this.validateSession(ctx);
+    AuthDAL.requireRole(ctx, [Role.JUDGE, Role.ADMIN]);
+
+    if (!submissionVersionId || submissionVersionId.trim() === '') {
+      throw new ValidationError('submissionVersionId is required');
+    }
+
+    const db = dbClient || prisma;
+    const version = await db.submissionVersion.findUnique({
+      where: { id: submissionVersionId },
+      include: {
+        submission: {
+          select: { roundId: true, teamId: true },
+        },
+        integrityCheck: true,
+      },
+    });
+
+    if (!version) {
+      throw new NotFoundError('Submission version not found');
+    }
+
+    if (ctx.user.role === Role.JUDGE) {
+      await AuthDAL.requireActiveJudge(
+        ctx,
+        version.submission.roundId,
+        version.submission.teamId
+      );
+    }
+
+    const ic = version.integrityCheck;
+    if (!ic) {
+      return {
+        submissionVersionId: version.id,
+        fileName: version.fileName,
+        status: IntegrityCheckStatus.PENDING,
+        aiProbability: null,
+        flagged: false,
+        provider: 'pending',
+        checkedAtUtc: null,
+        errorMessage: null,
+        segments: [],
+      };
+    }
+
+    const segments = Array.isArray(ic.segmentsJson)
+      ? (ic.segmentsJson as unknown as IntegritySegment[])
+      : [];
+
+    return {
+      submissionVersionId: version.id,
+      fileName: version.fileName,
+      status: ic.status,
+      aiProbability: ic.aiProbability !== null ? Number(ic.aiProbability) : null,
+      flagged: ic.flagged,
+      provider: ic.provider,
+      checkedAtUtc: ic.checkedAtUtc,
+      errorMessage: ic.errorMessage,
+      segments,
+    };
+  }
+
+  /**
+   * Triggers or retries an AI integrity scan for an authorized judge or admin.
+   * Useful in serverless/Vercel deployments or when a previous scan failed.
+   */
+  static async triggerSubmissionIntegrityScan(
+    ctx: SessionContext,
+    submissionVersionId: string,
+    worker?: IntegrityWorker,
+    dbClient?: PrismaClient
+  ): Promise<IntegrityReport> {
+    this.validateSession(ctx);
+    AuthDAL.requireRole(ctx, [Role.JUDGE, Role.ADMIN]);
+
+    if (!submissionVersionId || submissionVersionId.trim() === '') {
+      throw new ValidationError('submissionVersionId is required');
+    }
+
+    const db = dbClient || prisma;
+    const version = await db.submissionVersion.findUnique({
+      where: { id: submissionVersionId },
+      include: {
+        submission: {
+          select: { roundId: true, teamId: true },
+        },
+      },
+    });
+
+    if (!version) {
+      throw new NotFoundError('Submission version not found');
+    }
+
+    if (ctx.user.role === Role.JUDGE) {
+      await AuthDAL.requireActiveJudge(
+        ctx,
+        version.submission.roundId,
+        version.submission.teamId
+      );
+    }
+
+    const activeWorker = worker || new IntegrityWorker({ db });
+    await activeWorker.processSubmissionCheck(submissionVersionId, { force: true });
+
+    return this.getSubmissionIntegrityReport(ctx, submissionVersionId, db);
   }
 
   /**

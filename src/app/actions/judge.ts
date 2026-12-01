@@ -89,3 +89,41 @@ export async function getJudgeCaseDownloadUrlAction(caseDocumentId: string) {
     };
   }
 }
+
+/**
+ * Server Action: Fetches the AI content integrity report (overall % + flagged segments) for an assigned submission version
+ */
+export async function getJudgeIntegrityReportAction(submissionVersionId: string) {
+  try {
+    const ctx = await resolveSessionFromCookies();
+    const data = await JudgeDAL.getSubmissionIntegrityReport(ctx, submissionVersionId);
+    return {
+      success: true,
+      data,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err.message || 'Failed to fetch AI integrity report',
+    };
+  }
+}
+
+/**
+ * Server Action: Triggers or retries an AI content integrity scan for an assigned submission version
+ */
+export async function triggerJudgeIntegrityScanAction(submissionVersionId: string) {
+  try {
+    const ctx = await resolveSessionFromCookies();
+    const data = await JudgeDAL.triggerSubmissionIntegrityScan(ctx, submissionVersionId);
+    return {
+      success: true,
+      data,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err.message || 'Failed to run AI integrity scan',
+    };
+  }
+}
