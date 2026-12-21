@@ -2,9 +2,6 @@
 
 import React, { useState } from 'react';
 import {
-  UserRound,
-  ClipboardList,
-  Gavel,
   Shield,
   Mail,
   Lock,
@@ -14,45 +11,6 @@ import {
   UserCheck,
 } from 'lucide-react';
 
-interface RoleOption {
-  key: string;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  idLabel: string;
-  placeholder: string;
-}
-
-const ROLES: RoleOption[] = [
-  {
-    key: 'participant',
-    label: 'Participant',
-    icon: UserRound,
-    idLabel: 'Team code or Email',
-    placeholder: 'team1@commercium.io',
-  },
-  {
-    key: 'coordinator',
-    label: 'Coordinator',
-    icon: ClipboardList,
-    idLabel: 'Coordinator ID or Email',
-    placeholder: 'coord1@commercium.io',
-  },
-  {
-    key: 'judge',
-    label: 'Judge',
-    icon: Gavel,
-    idLabel: 'Judge ID or Email',
-    placeholder: 'judge1@commercium.io',
-  },
-  {
-    key: 'admin',
-    label: 'Admin',
-    icon: Shield,
-    idLabel: 'Admin ID or Email',
-    placeholder: 'admin@commercium.io',
-  },
-];
-
 const ROLE_DESTINATIONS: Record<string, string> = {
   ADMIN: '/admin',
   COORDINATOR: '/coordinator',
@@ -61,7 +19,6 @@ const ROLE_DESTINATIONS: Record<string, string> = {
 };
 
 export default function LoginPage() {
-  const [selectedRole, setSelectedRole] = useState<RoleOption>(ROLES[0]);
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -77,20 +34,6 @@ export default function LoginPage() {
     userAgent: string;
     createdAtUtc: string;
   } | null>(null);
-
-  const handleRoleSelect = (role: RoleOption) => {
-    if (role.key === selectedRole.key) return;
-    setSelectedRole(role);
-    setUsername('');
-    setPassword('');
-    setShowPassword(false);
-    setRequiresMfa(false);
-    setMfaCode('');
-    setRequiresVerification(false);
-    setVerificationCode('');
-    setActiveSessionConflict(null);
-    setError(null);
-  };
 
   const submitLogin = async (replaceExistingSession: boolean = false) => {
     if (loading) return;
@@ -207,35 +150,8 @@ export default function LoginPage() {
                 Welcome<span style={{ color: '#ea580c' }}>.</span>
               </h2>
               <p className="login-welcome-desc">
-                Choose your role and sign in to access your event portal.
+                Sign in with your credentials to access your event portal.
               </p>
-
-              {/* Role Tablist */}
-              <div
-                role="tablist"
-                aria-label="Select your role"
-                className="login-roles"
-              >
-              {ROLES.map((r) => {
-                const Icon = r.icon;
-                const isSelected = selectedRole.key === r.key;
-                return (
-                  <button
-                    key={r.key}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => handleRoleSelect(r)}
-                    className={`login-role-btn ${
-                      isSelected ? 'login-role-btn-active' : ''
-                    }`}
-                  >
-                    <Icon className="h-4 w-4" />
-                    <span>{r.label}</span>
-                  </button>
-                );
-              })}
-            </div>
 
             {error && (
               <div
@@ -414,19 +330,19 @@ export default function LoginPage() {
 
               </form>
             ) : (
-              <form key={selectedRole.key} onSubmit={handleSubmit} className="login-form">
+              <form onSubmit={handleSubmit} className="login-form">
                 {/* Email / Identifier */}
                 <div className="login-input-wrap">
                   <span className="login-icon">
                     <Mail className="h-4 w-4" />
                   </span>
                   <input
-                    name={`${selectedRole.key}-username`}
+                    name="username"
                     type="email"
                     required
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder={selectedRole.placeholder}
+                    placeholder="you@commercium.io"
                     aria-label="Email address"
                     autoComplete="username"
                     className="login-input"
@@ -439,7 +355,7 @@ export default function LoginPage() {
                     <Lock className="h-4 w-4" />
                   </span>
                   <input
-                    name={`${selectedRole.key}-password`}
+                    name="password"
                     type={showPassword ? 'text' : 'password'}
                     required
                     value={password}
@@ -514,7 +430,7 @@ export default function LoginPage() {
                   disabled={loading}
                   className="login-btn"
                 >
-                  <span>{loading ? 'Signing in…' : `Sign in as ${selectedRole.label}`}</span>
+                  <span>{loading ? 'Signing in…' : 'Sign in'}</span>
                   {!loading && <ArrowRight className="h-3.5 w-3.5" />}
                 </button>
               </form>
